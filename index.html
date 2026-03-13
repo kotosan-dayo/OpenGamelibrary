@@ -1,0 +1,578 @@
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { 
+  Plus, 
+  Trash2, 
+  Gamepad2, 
+  Search, 
+  CheckCircle2, 
+  Clock, 
+  PlayCircle,
+  Edit2,
+  X,
+  ArrowLeft,
+  Sparkles,
+  Loader2,
+  Star,
+  BarChart3,
+  LayoutGrid,
+  Trophy,
+  CloudUpload,
+  Building2,
+  Tag,
+  Info,
+  Download,
+  Upload,
+  Database,
+  ExternalLink,
+  Github,
+  Globe,
+  Heart,
+  Code2,
+  Image as ImageIcon,
+  Link as LinkIcon
+} from 'lucide-react';
+
+// Firebase imports
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  doc, 
+  setDoc, 
+  addDoc, 
+  updateDoc, 
+  deleteDoc, 
+  query, 
+  onSnapshot,
+  writeBatch
+} from 'firebase/firestore';
+
+const App = () => {
+  const [games, setGames] = useState([]);
+  const [user, setUser] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isProcessing, setIsProcessing] = useState(false);
+
+  const [modalMode, setModalMode] = useState(null); 
+  const [selectedGame, setSelectedGame] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [viewMode, setViewMode] = useState('grid');
+  
+  const fileInputRef = useRef(null);
+
+  const [formData, setFormData] = useState({ 
+    title: '', 
+    platform: 'Switch', 
+    developer: '',
+    genre: '',
+    status: '未プレイ',
+    rating: 0,
+    thumbnail: '',
+    memo: ''
+  });
+
+  const apiKey = ""; 
+
+  useEffect(() => {
+    const firebaseConfig = JSON.parse(__firebase_config);
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) {
+        console.error("Authentication failed", error);
+      }
+    };
+
+    initAuth();
+
+    const unsubscribeAuth = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      if (!currentUser) setIsLoading(false);
+    });
+
+    return () => unsubscribeAuth();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const db = getFirestore();
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const gamesCollection = collection(db, 'artifacts', appId, 'users', user.uid, 'games');
+    
+    setIsLoading(true);
+    const unsubscribe = onSnapshot(
+      query(gamesCollection),
+      (snapshot) => {
+        const gameList = snapshot.docs.map(doc => ({
+          id: doc.id,
+          ...doc.data()
+        }));
+        setGames(gameList);
+        setIsLoading(false);
+      },
+      (error) => {
+        console.error("Firestore sync error:", error);
+        setIsLoading(false);
+      }
+    );
+    return () => unsubscribe();
+  }, [user]);
+
+  // Image compression logic
+  const compressImage = (base64Str, maxWidth = 400, maxHeight = 600) => {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.src = base64Str;
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
+        if (width > height) {
+          if (width > maxWidth) {
+            height *= maxWidth / width;
+            width = maxWidth;
+          }
+        } else {
+          if (height > maxHeight) {
+            width *= maxHeight / height;
+            height = maxHeight;
+          }
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.7));
+      };
+    });
+  };
+
+  const exportData = () => {
+    const dataStr = JSON.stringify(games, null, 2);
+    const dataUri = 'data:application/json;charset=utf-8,'+ encodeURIComponent(dataStr);
+    const exportFileDefaultName = `game-library-${new Date().toISOString().split('T')[0]}.json`;
+    const linkElement = document.createElement('a');
+    linkElement.setAttribute('href', dataUri);
+    linkElement.setAttribute('download', exportFileDefaultName);
+    linkElement.click();
+  };
+
+  const handleImport = async (e) => {
+    const file = e.target.files[0];
+    if (!file || !user) return;
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      try {
+        const importedData = JSON.parse(event.target.result);
+        if (!Array.isArray(importedData)) throw new Error("Invalid data format");
+        setIsProcessing(true);
+        const db = getFirestore();
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const batch = writeBatch(db);
+        importedData.forEach((game) => {
+          const { id, ...data } = game;
+          const newDocRef = doc(collection(db, 'artifacts', appId, 'users', user.uid, 'games'));
+          batch.set(newDocRef, {
+            ...data,
+            updatedAt: new Date().toISOString().split('T')[0]
+          });
+        });
+        await batch.commit();
+        setModalMode(null);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+      } catch (error) {
+        console.error("Import failed:", error);
+      } finally {
+        setIsProcessing(false);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const filteredGames = useMemo(() => {
+    return games.filter(game => 
+      game.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      game.platform?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      game.developer?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      game.genre?.toLowerCase().includes(searchQuery.toLowerCase())
+    );
+  }, [games, searchQuery]);
+
+  const stats = useMemo(() => {
+    const total = games.length;
+    const completed = games.filter(g => g.status === 'クリア済み').length;
+    const playing = games.filter(g => g.status === 'プレイ中').length;
+    const unplayed = games.filter(g => g.status === '未プレイ').length;
+    return { total, completed, playing, unplayed };
+  }, [games]);
+
+  const generateImage = async () => {
+    if (!formData.title) return;
+    setIsGenerating(true);
+    try {
+      const prompt = `Video game vertical box art for "${formData.title}", high quality, artistic style, cinematic lighting, portrait orientation`;
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-generate-001:predict?key=${apiKey}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          instances: [{ prompt: prompt }],
+          parameters: { sampleCount: 1 }
+        } )
+      });
+      const result = await response.json();
+      if (result.predictions?.[0]?.bytesBase64Encoded) {
+        const rawImageUrl = `data:image/png;base64,${result.predictions[0].bytesBase64Encoded}`;
+        const compressedUrl = await compressImage(rawImageUrl);
+        setFormData({ ...formData, thumbnail: compressedUrl });
+      }
+    } catch (error) {
+      console.error("Image generation failed", error);
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handleSave = async (e) => {
+    e.preventDefault();
+    if (!user) return;
+    const db = getFirestore();
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const gamesCollection = collection(db, 'artifacts', appId, 'users', user.uid, 'games');
+    let finalThumbnail = formData.thumbnail || `https://images.unsplash.com/photo-1550745165-9bc0b252726f?w=600&h=900&fit=crop`;
+    const now = new Date().toISOString().split('T')[0];
+    const gameData = { ...formData, thumbnail: finalThumbnail, updatedAt: now };
+    try {
+      if (modalMode === 'add') {
+        await addDoc(gamesCollection, gameData);
+      } else if (modalMode === 'edit') {
+        const gameDoc = doc(db, 'artifacts', appId, 'users', user.uid, 'games', formData.id);
+        const { id, ...dataToUpdate } = gameData;
+        await updateDoc(gameDoc, dataToUpdate);
+        if (selectedGame?.id === formData.id) setSelectedGame({ ...gameData });
+      }
+      setModalMode(modalMode === 'edit' && selectedGame ? 'detail' : null);
+    } catch (error) {
+      console.error("Save error:", error);
+    }
+  };
+
+  const handleDelete = async (gameId) => {
+    if (!user) return;
+    const db = getFirestore();
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const gameDoc = doc(db, 'artifacts', appId, 'users', user.uid, 'games', gameId);
+    try {
+      await deleteDoc(gameDoc);
+      setModalMode(null);
+    } catch (error) {
+      console.error("Delete error:", error);
+    }
+  };
+
+  const getStatusIcon = (status) => {
+    switch (status) {
+      case 'クリア済み': return <CheckCircle2 className="w-4 h-4 text-green-600" />;
+      case 'プレイ中': return <PlayCircle className="w-4 h-4 text-blue-600 animate-pulse" />;
+      default: return <Clock className="w-4 h-4 text-slate-500" />;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FA] font-sans text-[#1F1F1F]">
+      <style>{`
+        @keyframes revealUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+        .animate-reveal { animation: revealUp 0.5s ease-out forwards; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+      `}</style>
+
+      {/* Navigation */}
+      <nav className="sticky top-0 bg-white/80 backdrop-blur-md z-30 border-b border-slate-200 px-4 py-3">
+        <div className="max-w-7xl mx-auto flex items-center justify-between">
+          <div className="flex items-center gap-3 cursor-pointer" onClick={() => setViewMode('grid')}>
+            <div className="bg-indigo-600 p-2 rounded-xl text-white shadow-lg shadow-indigo-100">
+              <Gamepad2 className="w-6 h-6" />
+            </div>
+            <div className="hidden sm:block">
+              <h1 className="text-xl font-black tracking-tight text-slate-800">Open Game Library</h1>
+              <div className="flex items-center gap-1.5 text-[9px] font-black text-indigo-400 uppercase tracking-widest">
+                <CloudUpload className="w-3 h-3" /> Cloud Synced
+              </div>
+            </div>
+          </div>
+          
+          <div className="flex-1 max-w-md mx-8">
+            <div className="relative">
+              <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+              <input 
+                type="text" 
+                placeholder="タイトル、ハード等で検索..."
+                className="w-full pl-10 pr-4 py-2 bg-slate-100 border-none rounded-full focus:bg-white focus:ring-4 focus:ring-indigo-50 transition-all outline-none text-sm font-medium"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button onClick={() => setViewMode('grid')} className={`p-2 rounded-xl transition-all ${viewMode === 'grid' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-100'}`} title="グリッド表示"><LayoutGrid className="w-5 h-5" /></button>
+            <button onClick={() => setViewMode('stats')} className={`p-2 rounded-xl transition-all ${viewMode === 'stats' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-100'}`} title="統計データ"><BarChart3 className="w-5 h-5" /></button>
+            <button onClick={() => setModalMode('backup')} className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 transition-all" title="データ管理"><Database className="w-5 h-5" /></button>
+            <button onClick={() => setModalMode('info')} className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 transition-all" title="情報"><Info className="w-5 h-5" /></button>
+          </div>
+        </div>
+      </nav>
+
+      <main className="max-w-7xl mx-auto p-4 md:p-8">
+        {isLoading ? (
+          <div className="flex flex-col items-center justify-center py-32 space-y-4 opacity-40">
+            <Loader2 className="w-10 h-10 animate-spin" />
+          </div>
+        ) : viewMode === 'stats' ? (
+          <div className="animate-reveal">
+            <h2 className="text-2xl font-bold mb-6 flex items-center gap-2"><Trophy className="text-amber-500" /> ライブラリ統計</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+              {[
+                { label: '総所有数', value: stats.total, color: 'bg-blue-500' },
+                { label: 'クリア済み', value: stats.completed, color: 'bg-green-500' },
+                { label: '現在プレイ中', value: stats.playing, color: 'bg-indigo-500' },
+                { label: '未プレイ', value: stats.unplayed, color: 'bg-slate-400' },
+              ].map((s, i) => (
+                <div key={i} className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                  <p className="text-xs font-black text-slate-400 mb-1 uppercase tracking-widest">{s.label}</p>
+                  <p className="text-3xl font-black text-slate-800">{s.value}</p>
+                  <div className={`h-1.5 w-12 ${s.color} rounded-full mt-4`}></div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-5">
+            {filteredGames.length > 0 ? filteredGames.map((game, i) => (
+              <div 
+                key={game.id} 
+                onClick={() => { setSelectedGame(game); setModalMode('detail'); }}
+                className="bg-white rounded-[24px] overflow-hidden border border-slate-100 hover:shadow-xl hover:-translate-y-1 transition-all duration-300 group cursor-pointer shadow-sm animate-reveal"
+                style={{ animationDelay: `${i * 0.05}s` }}
+              >
+                <div className="relative aspect-[2/3] overflow-hidden bg-slate-100">
+                  <img src={game.thumbnail} alt={game.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+                  <div className="absolute top-2 left-2 flex items-center gap-1 bg-black/40 backdrop-blur px-2 py-0.5 rounded-full text-white text-[10px] font-black">
+                    <Star className="w-3 h-3 text-amber-400 fill-amber-400" /> {game.rating}
+                  </div>
+                </div>
+                <div className="p-4">
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-400 mb-1.5 uppercase">
+                    {getStatusIcon(game.status)} {game.status}
+                  </div>
+                  <h3 className="font-bold text-sm leading-tight line-clamp-1">{game.title}</h3>
+                  <p className="text-[10px] text-slate-400 mt-1">{game.platform}</p>
+                </div>
+              </div>
+            )) : (
+              <div className="col-span-full py-20 text-center text-slate-300">
+                <Gamepad2 className="w-12 h-12 mx-auto mb-4 opacity-20" />
+                <p className="font-bold">ゲームが見つかりません</p>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* FAB */}
+      <button 
+        onClick={() => { 
+          setFormData({ title: '', platform: 'Switch', developer: '', genre: '', status: '未プレイ', rating: 0, thumbnail: '', memo: '' }); 
+          setModalMode('add'); 
+        }} 
+        className="fixed bottom-10 right-10 bg-indigo-600 hover:bg-indigo-700 text-white p-5 rounded-[24px] shadow-2xl transition-all active:scale-95 flex items-center gap-3 z-40 group"
+      >
+        <Plus className="w-6 h-6" />
+        <span className="font-black pr-2">Add New</span>
+      </button>
+
+      {/* Modals */}
+      {modalMode && (
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          
+          {/* Info Modal */}
+          {modalMode === 'info' && (
+            <div className="bg-white w-full max-w-lg rounded-[40px] p-8 md:p-10 shadow-2xl animate-reveal relative overflow-hidden">
+              <div className="absolute top-0 right-0 p-12 opacity-5 pointer-events-none"><Code2 className="w-64 h-64 rotate-12" /></div>
+              <div className="flex justify-between items-center mb-8 relative">
+                <h2 className="text-2xl font-black">Information</h2>
+                <button onClick={() => setModalMode(null)} className="p-2 hover:bg-slate-100 rounded-full transition-all"><X /></button>
+              </div>
+              <div className="space-y-6 relative text-center">
+                <div className="bg-indigo-600 w-16 h-16 rounded-2xl mx-auto mb-4 flex items-center justify-center text-white shadow-xl"><Gamepad2 className="w-8 h-8" /></div>
+                <h3 className="text-xl font-black text-slate-800">Open Game Library</h3>
+                <p className="text-sm text-slate-400 font-bold">Version 2.5.1 "Gemini Edition"</p>
+                <div className="space-y-3 pt-4">
+                   <div className="flex justify-between p-4 bg-slate-50 rounded-2xl"><span className="text-xs font-black text-slate-400 uppercase tracking-widest">Developer</span><span className="text-sm font-bold">Gemini & User</span></div>
+                   <div className="flex justify-between p-4 bg-slate-50 rounded-2xl"><span className="text-xs font-black text-slate-400 uppercase tracking-widest">Built with</span><span className="text-sm font-bold">React & Firebase</span></div>
+                </div>
+                <p className="text-[10px] text-slate-400 font-bold uppercase pt-4 flex items-center justify-center gap-1.5">Made with <Heart className="w-3 h-3 text-red-400 fill-red-400" /> for Gamers</p>
+              </div>
+            </div>
+          )}
+
+          {/* Backup Modal */}
+          {modalMode === 'backup' && (
+            <div className="bg-white w-full max-w-md rounded-[40px] p-8 shadow-2xl animate-reveal">
+              <div className="flex justify-between items-center mb-8">
+                <h2 className="text-2xl font-black">データ管理</h2>
+                <button onClick={() => setModalMode(null)} className="p-2 hover:bg-slate-100 rounded-full transition-all"><X /></button>
+              </div>
+              <div className="space-y-4">
+                <button onClick={exportData} className="w-full flex items-center justify-between p-6 bg-slate-50 hover:bg-indigo-50 border border-slate-100 rounded-3xl transition-all group">
+                  <div className="flex items-center gap-4">
+                    <div className="bg-white p-3 rounded-2xl shadow-sm group-hover:text-indigo-600"><Download /></div>
+                    <div className="text-left"><p className="font-bold">エクスポート</p><p className="text-xs text-slate-400">JSON形式でバックアップ保存</p></div>
+                  </div>
+                </button>
+                <div className="relative">
+                  <input type="file" accept=".json" className="hidden" ref={fileInputRef} onChange={handleImport} disabled={isProcessing} />
+                  <button onClick={() => fileInputRef.current?.click()} disabled={isProcessing} className="w-full flex items-center justify-between p-6 bg-slate-50 hover:bg-indigo-50 border border-slate-100 rounded-3xl transition-all group disabled:opacity-50">
+                    <div className="flex items-center gap-4">
+                      <div className="bg-white p-3 rounded-2xl shadow-sm group-hover:text-indigo-600">{isProcessing ? <Loader2 className="animate-spin" /> : <Upload />}</div>
+                      <div className="text-left"><p className="font-bold">インポート</p><p className="text-xs text-slate-400">JSONから復元</p></div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Detail Modal */}
+          {modalMode === 'detail' && selectedGame && (
+            <div className="bg-white w-full max-w-4xl rounded-[40px] shadow-2xl overflow-hidden flex flex-col md:flex-row animate-reveal max-h-[90vh]">
+              <div className="relative w-full md:w-[40%] h-[40vh] md:h-auto overflow-hidden">
+                <img src={selectedGame.thumbnail} className="w-full h-full object-cover" alt="" />
+                <button onClick={() => setModalMode(null)} className="absolute top-6 left-6 p-3 bg-black/20 backdrop-blur-xl text-white rounded-2xl hover:bg-black/40"><ArrowLeft /></button>
+              </div>
+              <div className="flex-1 p-8 md:p-12 overflow-y-auto no-scrollbar">
+                <div className="flex flex-wrap items-center gap-3 mb-6">
+                  <span className="px-4 py-1.5 bg-indigo-600 text-white rounded-xl text-[10px] font-black uppercase tracking-wider shadow-lg shadow-indigo-100">{selectedGame.platform}</span>
+                  <span className="px-4 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-[10px] font-black uppercase tracking-wider">{selectedGame.status}</span>
+                </div>
+                <h2 className="text-3xl md:text-4xl font-black mb-4">{selectedGame.title}</h2>
+                <div className="flex gap-4 mb-8">
+                  <div className="flex items-center gap-1.5 text-slate-400 text-sm font-bold"><Building2 className="w-4 h-4" /> {selectedGame.developer || 'Unknown Dev'}</div>
+                  <div className="flex items-center gap-1.5 text-slate-400 text-sm font-bold"><Tag className="w-4 h-4" /> {selectedGame.genre || 'No Genre'}</div>
+                </div>
+                <div className="bg-slate-50 p-6 rounded-3xl border border-slate-100 mb-8">
+                  <p className="text-[10px] font-black text-indigo-400 uppercase tracking-widest mb-3">MEMO</p>
+                  <p className="text-slate-600 font-medium leading-relaxed whitespace-pre-wrap">{selectedGame.memo || 'メモはありません'}</p>
+                </div>
+                <div className="flex items-center justify-between pt-6 border-t border-slate-100">
+                  <div className="flex items-center gap-1">
+                    {[...Array(5)].map((_, i) => <Star key={i} className={`w-5 h-5 ${i < selectedGame.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-200'}`} />)}
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={() => { setFormData({...selectedGame}); setModalMode('edit'); }} className="p-4 bg-slate-100 text-slate-600 rounded-2xl hover:bg-indigo-600 hover:text-white transition-all"><Edit2 className="w-5 h-5" /></button>
+                    <button onClick={() => handleDelete(selectedGame.id)} className="p-4 bg-red-50 text-red-500 rounded-2xl hover:bg-red-500 hover:text-white transition-all"><Trash2 className="w-5 h-5" /></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Form Modal */}
+          {(modalMode === 'add' || modalMode === 'edit') && (
+            <div className="bg-white w-full max-w-xl rounded-[40px] p-8 md:p-10 shadow-2xl animate-reveal max-h-[90vh] overflow-y-auto no-scrollbar">
+              <div className="flex justify-between items-center mb-8">
+                <h2 className="text-2xl font-black">{modalMode === 'add' ? '新規追加' : '編集'}</h2>
+                <button onClick={() => setModalMode(null)} className="p-2 hover:bg-slate-100 rounded-full transition-all"><X /></button>
+              </div>
+              <form onSubmit={handleSave} className="space-y-6">
+                <div className="space-y-2">
+                  <label className="text-[10px] font-black text-indigo-500 uppercase tracking-widest px-1">タイトル</label>
+                  <div className="flex gap-2">
+                    <input autoFocus type="text" required className="flex-1 px-5 py-4 bg-slate-50 rounded-2xl outline-none focus:ring-4 focus:ring-indigo-50 font-bold" value={formData.title} onChange={(e) => setFormData({...formData, title: e.target.value})} />
+                    <button type="button" onClick={generateImage} disabled={!formData.title || isGenerating} className="px-5 bg-indigo-600 text-white rounded-2xl hover:bg-indigo-700 disabled:opacity-50 transition-all flex items-center gap-2 font-black shadow-lg shadow-indigo-100">
+                      {isGenerating ? <Loader2 className="w-5 h-5 animate-spin" /> : <Sparkles className="w-5 h-5" />} AI
+                    </button>
+                  </div>
+                </div>
+
+                {/* Thumbnail Input Section */}
+                <div className="space-y-2">
+                  <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">サムネイルURL / Base64</label>
+                  <div className="relative group">
+                    <div className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"><LinkIcon className="w-4 h-4" /></div>
+                    <input 
+                      type="text" 
+                      placeholder="https://... または画像をドロップ"
+                      className="w-full pl-11 pr-5 py-4 bg-slate-50 rounded-2xl outline-none focus:ring-4 focus:ring-indigo-50 font-medium text-sm text-slate-600"
+                      value={formData.thumbnail} 
+                      onChange={(e) => setFormData({...formData, thumbnail: e.target.value})} 
+                    />
+                  </div>
+                  {formData.thumbnail && (
+                    <div className="mt-2 flex items-center gap-3 p-3 bg-indigo-50 rounded-2xl border border-indigo-100">
+                      <div className="w-12 h-16 rounded-lg overflow-hidden bg-slate-200 shadow-sm">
+                        <img src={formData.thumbnail} className="w-full h-full object-cover" alt="Preview" />
+                      </div>
+                      <div className="flex-1 overflow-hidden">
+                        <p className="text-[10px] font-black text-indigo-400 uppercase tracking-widest">Image Preview</p>
+                        <p className="text-[10px] text-slate-500 truncate">{formData.thumbnail}</p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">ハード</label>
+                    <select className="w-full p-4 bg-slate-50 rounded-2xl outline-none font-bold" value={formData.platform} onChange={(e) => setFormData({...formData, platform: e.target.value})}>
+                      <option>Switch</option><option>PS5</option><option>PC</option><option>PS4</option><option>Mobile</option><option>Retro</option>
+                    </select>
+                  </div>
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">ステータス</label>
+                    <select className="w-full p-4 bg-slate-50 rounded-2xl outline-none font-bold" value={formData.status} onChange={(e) => setFormData({...formData, status: e.target.value})}>
+                      <option>未プレイ</option><option>プレイ中</option><option>クリア済み</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">デベロッパー</label>
+                    <input type="text" className="w-full px-5 py-4 bg-slate-50 rounded-2xl outline-none font-bold text-sm" value={formData.developer} onChange={(e) => setFormData({...formData, developer: e.target.value})} />
+                  </div>
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">ジャンル</label>
+                    <input type="text" className="w-full px-5 py-4 bg-slate-50 rounded-2xl outline-none font-bold text-sm" value={formData.genre} onChange={(e) => setFormData({...formData, genre: e.target.value})} />
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1 text-center block">満足度</label>
+                  <div className="flex items-center justify-center gap-4 bg-slate-50 p-4 rounded-2xl">
+                    {[1,2,3,4,5].map(num => (
+                      <Star key={num} onClick={() => setFormData({...formData, rating: num})} className={`w-8 h-8 cursor-pointer transition-all active:scale-90 ${num <= formData.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-200'}`} />
+                    ))}
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">メモ / 感想</label>
+                  <textarea className="w-full px-5 py-4 bg-slate-50 rounded-2xl outline-none text-sm h-32 resize-none font-medium" value={formData.memo} onChange={(e) => setFormData({...formData, memo: e.target.value})} />
+                </div>
+                <button type="submit" className="w-full py-5 bg-indigo-600 text-white font-black rounded-3xl shadow-xl shadow-indigo-100 hover:bg-indigo-700 transition-all active:scale-95">保存してライブラリに追加</button>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;
